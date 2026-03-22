@@ -1,0 +1,14 @@
+yfinance==0.2.51
+pandas
+numpy
+matplotlib
+scikit-learn
+xgboost
+ta
+streamlit
+joblib
+vectorbt
+ccxt
+pyyaml
+torch
+plotly
