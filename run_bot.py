@@ -28,10 +28,11 @@ def fetch_latest_candles():
 
 
 def main():
-    config   = load_config()
-    xgb      = joblib.load(config['model']['xgb_path'])
-    rm       = RiskManager(config)
-    features = config['model']['features']
+    config      = load_config()
+    xgb         = joblib.load(config['model']['xgb_path'])
+    rm          = RiskManager(config)
+    features    = config['model']['features']
+    last_signal = None   # deduplication tracker
 
     send_startup_alert()
     print("🤖 Bot running — checking every hour...")
@@ -39,7 +40,7 @@ def main():
 
     while True:
         try:
-            # Step 1 — Fetch latest 500 candles (fast — ~2 seconds)
+            # Step 1 — Fetch latest 500 candles
             print("📥 Fetching latest candles from Binance...")
             df = fetch_latest_candles()
             print(f"✅ Fetched 500 candles | Latest close: ${df['Close'].iloc[-1]:,.2f}")
@@ -56,27 +57,40 @@ def main():
 
             entry  = float(df['Close'].iloc[-1])
             atr    = float(df['atr'].iloc[-1])
+            ema50  = float(df['ema_50'].iloc[-1])
             signal = "BUY" if direction == 1 else "SELL"
 
+            # Step 4 — Confidence filter
             if not rm.should_trade(confidence):
+                signal = "HOLD"
+
+            # Step 5 — Trend confirmation filter (KEY FIX)
+            # Only BUY above EMA50, only SELL below EMA50
+            if signal == "BUY" and entry < ema50:
+                print(f"🚫 BUY blocked — price ${entry:,.2f} below EMA50 ${ema50:,.2f}")
+                signal = "HOLD"
+
+            if signal == "SELL" and entry > ema50:
+                print(f"🚫 SELL blocked — price ${entry:,.2f} above EMA50 ${ema50:,.2f}")
                 signal = "HOLD"
 
             sl   = rm.stop_loss(entry, atr, 1 if direction == 1 else -1)
             tp   = rm.take_profit(entry, atr, 1 if direction == 1 else -1)
             size = rm.position_size(entry, sl)
 
-            # Step 4 — Print signal
+            # Step 6 — Print signal
             print(f"\n{'='*45}")
             print(f"  📍 Signal     : {signal}")
             print(f"  🎯 Confidence : {confidence:.2%}")
             print(f"  💰 Entry      : ${entry:,.2f}")
+            print(f"  📊 EMA50      : ${ema50:,.2f}")
             print(f"  🛑 Stop Loss  : ${sl:,.2f}")
             print(f"  ✅ Take Profit: ${tp:,.2f}")
             print(f"  📦 Size       : {size:.6f} BTC")
             print(f"{'='*45}\n")
 
-            # Step 5 — Telegram alert
-            if signal != "HOLD":
+            # Step 7 — Send Telegram (with deduplication)
+            if signal != "HOLD" and signal != last_signal:
                 send_signal_alert(
                     signal     = signal,
                     confidence = confidence,
@@ -85,6 +99,11 @@ def main():
                     tp         = tp,
                     size       = size
                 )
+                last_signal = signal
+
+            elif signal == last_signal:
+                print(f"⏭️ Same signal ({signal}) as last alert — skipping duplicate\n")
+
             else:
                 print("🟡 HOLD — no alert sent, waiting for next candle...\n")
 
